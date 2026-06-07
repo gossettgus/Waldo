@@ -1,0 +1,624 @@
+import { useState, useEffect, useRef, useCallback } from "react";
+
+const ANTHROPIC_MODEL = "claude-sonnet-4-20250514";
+
+// ── data ──────────────────────────────────────────────────────────────────────
+const TOPICS = ["Politics","Economy","National Security","Immigration","Energy","Supreme Court","Elections","Foreign Policy","Culture","Crime"];
+
+const SEED_STORIES = [
+  { id:1, topic:"Politics", headline:"Senate Deadlock Enters Day 12 as Both Parties Dig In on Budget", sub:"Leadership on both sides says a deal is 'close' — but floor votes keep getting postponed", viewers:14820, live:true, breaking:false, age:"4 min ago" },
+  { id:2, topic:"Economy", headline:"Inflation Data Surprises Analysts — Markets React Sharply at Open", sub:"The latest CPI print came in hotter than forecast, rattling bond markets ahead of the Fed meeting", viewers:9341, live:false, breaking:true, age:"12 min ago" },
+  { id:3, topic:"Immigration", headline:"Border Patrol Reports Record Apprehensions for Third Straight Month", sub:"Officials say processing centers are at capacity; Congress has yet to act on emergency funding requests", viewers:22100, live:false, breaking:false, age:"31 min ago" },
+  { id:4, topic:"National Security", headline:"Pentagon Confirms Deployment of Additional Naval Assets to South China Sea", sub:"The move comes amid rising tensions following disputed satellite imagery released this week", viewers:7650, live:true, breaking:false, age:"1 hr ago" },
+  { id:5, topic:"Supreme Court", headline:"High Court Agrees to Hear Landmark Case on Executive Power in Emergencies", sub:"The 6-3 decision to grant cert signals the justices are ready to revisit a 40-year-old precedent", viewers:18900, live:false, breaking:true, age:"2 hr ago" },
+  { id:6, topic:"Energy", headline:"Administration Approves Largest Offshore Drilling Lease Sale in a Decade", sub:"Environmental groups vow legal challenges; energy sector stocks surge on the news", viewers:5200, live:false, breaking:false, age:"3 hr ago" },
+  { id:7, topic:"Elections", headline:"New Polling Shows Razor-Thin Margins in Five Key Senate Battlegrounds", sub:"Analysts say control of the chamber could come down to turnout in three counties", viewers:31400, live:false, breaking:false, age:"4 hr ago" },
+  { id:8, topic:"Crime", headline:"FBI Releases Annual Violent Crime Statistics — Numbers Tell a Mixed Story", sub:"Overall homicides down 8% nationally, but certain metro areas saw significant increases", viewers:8870, live:false, breaking:false, age:"5 hr ago" },
+  { id:9, topic:"Foreign Policy", headline:"Secretary of State Departs for Emergency Talks in Three Capitals", sub:"The hastily arranged trip follows a breakdown in ceasefire negotiations late Thursday", viewers:6100, live:true, breaking:false, age:"6 hr ago" },
+  { id:10, topic:"Culture", headline:"Congress Debates Federal Role in Public School Curriculum Standards", sub:"The hearing drew packed galleries and sharp exchanges between lawmakers on both sides of the aisle", viewers:12300, live:false, breaking:false, age:"7 hr ago" },
+];
+
+const TICKER_ITEMS = [
+  "BREAKING: Senate vote expected within the hour on spending package",
+  "Markets: DOW +0.4% | S&P +0.6% | NASDAQ +1.1% | Oil $81.40/bbl",
+  "WHITE HOUSE: Press briefing scheduled for 2PM ET",
+  "PENTAGON: Naval assets repositioned in Pacific — full briefing tonight",
+  "POLL: New battleground survey shows dead heat in four key states",
+  "WEATHER: Severe storm warnings issued across Gulf Coast through Sunday",
+  "FED: Chair signals potential rate pause at next month's meeting",
+  "SUPREME COURT: New cert grants posted — three major cases accepted",
+];
+
+// ── helpers ───────────────────────────────────────────────────────────────────
+function fmtViewers(n) {
+  if (n >= 1000) return (n/1000).toFixed(1)+"K";
+  return n.toString();
+}
+
+async function callClaude(messages, system = "") {
+  const body = { model: ANTHROPIC_MODEL, max_tokens: 1000, messages };
+  if (system) body.system = system;
+  const res = await fetch("https://api.anthropic.com/v1/messages", {
+    method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify(body)
+  });
+  const data = await res.json();
+  return data.content?.[0]?.text ?? "";
+}
+
+// ── components ────────────────────────────────────────────────────────────────
+
+function Ticker({ items }) {
+  return (
+    <div style={{background:"#c8102e", overflow:"hidden", height:32, display:"flex", alignItems:"center"}}>
+      <div style={{
+        background:"#001f5b", color:"#fff", fontFamily:"'Georgia', serif",
+        fontWeight:700, fontSize:11, letterSpacing:1, padding:"0 14px",
+        height:"100%", display:"flex", alignItems:"center", whiteSpace:"nowrap", flexShrink:0
+      }}>LIVE UPDATES</div>
+      <div style={{overflow:"hidden", flex:1, position:"relative"}}>
+        <div style={{
+          display:"flex", gap:60, whiteSpace:"nowrap",
+          animation:"ticker 40s linear infinite", color:"#fff",
+          fontFamily:"'Arial Narrow', Arial, sans-serif", fontSize:12, fontWeight:600, letterSpacing:.4
+        }}>
+          {[...items,...items].map((t,i) => (
+            <span key={i}>◆ {t}</span>
+          ))}
+        </div>
+      </div>
+      <style>{`@keyframes ticker { from{transform:translateX(0)} to{transform:translateX(-50%)} }`}</style>
+    </div>
+  );
+}
+
+function TopNav({ activeTab, setActiveTab, topics, onSearch }) {
+  const [q, setQ] = useState("");
+  return (
+    <div>
+      {/* Masthead */}
+      <div style={{
+        background:"#fff", borderBottom:"3px solid #c8102e",
+        display:"flex", alignItems:"center", justifyContent:"space-between",
+        padding:"10px 24px", gap:16
+      }}>
+        <div style={{display:"flex", alignItems:"baseline", gap:8}}>
+          <span style={{fontFamily:"'Georgia', serif", fontWeight:900, fontSize:28, color:"#001f5b", letterSpacing:-1}}>
+            PULSE
+          </span>
+          <span style={{fontFamily:"'Georgia', serif", fontWeight:400, fontSize:13, color:"#c8102e", letterSpacing:2}}>
+            NEWS
+          </span>
+        </div>
+        <div style={{display:"flex", gap:8, flex:1, maxWidth:360, margin:"0 auto"}}>
+          <input
+            value={q} onChange={e=>setQ(e.target.value)}
+            onKeyDown={e=>e.key==="Enter"&&onSearch(q)}
+            placeholder="Search stories, topics, people…"
+            style={{
+              flex:1, border:"1px solid #ddd", borderRadius:2, padding:"6px 12px",
+              fontFamily:"Arial, sans-serif", fontSize:13, outline:"none",
+              background:"#f7f7f7"
+            }}
+          />
+          <button onClick={()=>onSearch(q)} style={{
+            background:"#c8102e", color:"#fff", border:"none", borderRadius:2,
+            padding:"6px 14px", fontWeight:700, fontSize:12, cursor:"pointer", letterSpacing:.5
+          }}>GO</button>
+        </div>
+        <div style={{display:"flex", gap:16, alignItems:"center"}}>
+          <span style={{fontFamily:"Arial, sans-serif", fontSize:11, color:"#888"}}>
+            {new Date().toLocaleDateString("en-US",{weekday:"short",month:"short",day:"numeric"})}
+          </span>
+          <div style={{
+            background:"#c8102e", color:"#fff", borderRadius:2,
+            padding:"4px 10px", fontSize:11, fontWeight:700, letterSpacing:1, cursor:"pointer"
+          }}>▶ WATCH LIVE</div>
+        </div>
+      </div>
+      {/* Topic nav */}
+      <div style={{
+        background:"#001f5b", display:"flex", gap:0, overflowX:"auto",
+        borderBottom:"2px solid #c8102e"
+      }}>
+        <button
+          onClick={()=>setActiveTab("ALL")}
+          style={{
+            background: activeTab==="ALL" ? "#c8102e" : "transparent",
+            color:"#fff", border:"none", padding:"9px 18px", cursor:"pointer",
+            fontFamily:"Arial, sans-serif", fontWeight:700, fontSize:12, letterSpacing:.8,
+            whiteSpace:"nowrap", borderRight:"1px solid rgba(255,255,255,.1)"
+          }}>ALL</button>
+        {topics.map(t => (
+          <button key={t} onClick={()=>setActiveTab(t)} style={{
+            background: activeTab===t ? "#c8102e" : "transparent",
+            color:"#fff", border:"none", padding:"9px 16px", cursor:"pointer",
+            fontFamily:"Arial, sans-serif", fontWeight:600, fontSize:11, letterSpacing:.6,
+            whiteSpace:"nowrap", borderRight:"1px solid rgba(255,255,255,.1)",
+            transition:"background .15s"
+          }}>{t.toUpperCase()}</button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function StoryCard({ story, onOpen, rank }) {
+  const [hovered, setHovered] = useState(false);
+  const isHero = rank === 0;
+
+  return (
+    <div
+      onClick={()=>onOpen(story)}
+      onMouseEnter={()=>setHovered(true)}
+      onMouseLeave={()=>setHovered(false)}
+      style={{
+        background: hovered ? "#f9f9f9" : "#fff",
+        border: isHero ? "2px solid #c8102e" : "1px solid #e8e8e8",
+        borderRadius:2, cursor:"pointer", overflow:"hidden",
+        transition:"all .15s", boxShadow: hovered ? "0 4px 16px rgba(0,0,0,.1)" : "0 1px 4px rgba(0,0,0,.04)",
+        transform: hovered ? "translateY(-1px)" : "none"
+      }}
+    >
+      {/* Image placeholder */}
+      <div style={{
+        height: isHero ? 200 : 120,
+        background: `linear-gradient(135deg, #001f5b 0%, #003080 60%, #c8102e 100%)`,
+        position:"relative", overflow:"hidden"
+      }}>
+        <div style={{
+          position:"absolute", inset:0,
+          background:"repeating-linear-gradient(45deg,rgba(255,255,255,.02) 0px,rgba(255,255,255,.02) 1px,transparent 1px,transparent 8px)"
+        }}/>
+        {story.breaking && (
+          <div style={{
+            position:"absolute", top:10, left:10,
+            background:"#c8102e", color:"#fff", fontWeight:900,
+            fontSize:10, letterSpacing:1.5, padding:"3px 8px", borderRadius:1
+          }}>BREAKING</div>
+        )}
+        {story.live && (
+          <div style={{
+            position:"absolute", top:10, left: story.breaking ? 90 : 10,
+            background:"#22c55e", color:"#fff", fontWeight:900,
+            fontSize:10, letterSpacing:1.5, padding:"3px 8px", borderRadius:1,
+            display:"flex", alignItems:"center", gap:4
+          }}>
+            <span style={{width:6,height:6,background:"#fff",borderRadius:"50%",display:"inline-block",animation:"pulse 1s infinite"}}/>
+            LIVE
+          </div>
+        )}
+        <div style={{
+          position:"absolute", bottom:8, right:10,
+          color:"rgba(255,255,255,.7)", fontFamily:"Arial, sans-serif",
+          fontSize:10, fontWeight:600
+        }}>
+          👁 {fmtViewers(story.viewers)} watching
+        </div>
+      </div>
+      {/* Content */}
+      <div style={{padding: isHero ? "16px 18px" : "12px 14px"}}>
+        <div style={{
+          fontFamily:"Arial, sans-serif", fontSize:10, fontWeight:700,
+          color:"#c8102e", letterSpacing:1.2, marginBottom:6, textTransform:"uppercase"
+        }}>{story.topic} · {story.age}</div>
+        <div style={{
+          fontFamily:"'Georgia', serif", fontWeight:700,
+          fontSize: isHero ? 20 : 15, color:"#111", lineHeight:1.3, marginBottom:8
+        }}>{story.headline}</div>
+        <div style={{
+          fontFamily:"Arial, sans-serif", fontSize:12, color:"#555", lineHeight:1.5
+        }}>{story.sub}</div>
+        <div style={{
+          marginTop:10, display:"flex", alignItems:"center", justifyContent:"space-between"
+        }}>
+          <span style={{
+            fontFamily:"Arial, sans-serif", fontSize:11, color:"#001f5b", fontWeight:700, cursor:"pointer"
+          }}>READ MORE →</span>
+          <span style={{fontFamily:"Arial, sans-serif", fontSize:10, color:"#aaa"}}>
+            🔖 Save · 🔗 Share
+          </span>
+        </div>
+      </div>
+      <style>{`@keyframes pulse{0%,100%{opacity:1}50%{opacity:.4}}`}</style>
+    </div>
+  );
+}
+
+function Feed({ stories, activeTab, onOpen }) {
+  const filtered = activeTab === "ALL" ? stories : stories.filter(s=>s.topic===activeTab);
+  return (
+    <div>
+      {/* Hero + sidebar grid */}
+      <div style={{display:"grid", gridTemplateColumns:"1fr 340px", gap:16, marginBottom:16}}>
+        <div>
+          {filtered[0] && <StoryCard story={filtered[0]} onOpen={onOpen} rank={0}/>}
+        </div>
+        <div style={{display:"flex", flexDirection:"column", gap:12}}>
+          {filtered.slice(1,4).map((s,i)=>(
+            <StoryCard key={s.id} story={s} onOpen={onOpen} rank={i+1}/>
+          ))}
+        </div>
+      </div>
+      {/* Section label */}
+      <div style={{
+        display:"flex", alignItems:"center", gap:10, marginBottom:12
+      }}>
+        <div style={{height:2, flex:1, background:"#c8102e"}}/>
+        <span style={{
+          fontFamily:"Arial, sans-serif", fontWeight:700, fontSize:11,
+          letterSpacing:2, color:"#001f5b", whiteSpace:"nowrap"
+        }}>MORE STORIES</span>
+        <div style={{height:2, flex:1, background:"#c8102e"}}/>
+      </div>
+      {/* Grid */}
+      <div style={{display:"grid", gridTemplateColumns:"repeat(3, 1fr)", gap:14}}>
+        {filtered.slice(4).map((s,i)=>(
+          <StoryCard key={s.id} story={s} onOpen={onOpen} rank={i+4}/>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function AIBriefPanel({ topics }) {
+  const [brief, setBrief] = useState("");
+  const [loading, setLoading] = useState(false);
+  const [generated, setGenerated] = useState(false);
+
+  async function generateBrief() {
+    setLoading(true); setGenerated(true);
+    const topicList = topics.join(", ");
+    const text = await callClaude([{
+      role:"user",
+      content:`Generate a tight 90-second morning news brief covering today's top stories in these areas: ${topicList}. Write it as a TV anchor would deliver it — authoritative, fast-paced, clear. 4-5 punchy paragraphs. No fluff. Current tone: serious, urgent.`
+    }]);
+    setBrief(text);
+    setLoading(false);
+  }
+
+  return (
+    <div style={{
+      background:"#001f5b", color:"#fff", borderRadius:2, padding:"20px 22px",
+      border:"2px solid #c8102e", marginBottom:20
+    }}>
+      <div style={{display:"flex", alignItems:"center", justifyContent:"space-between", marginBottom:14}}>
+        <div>
+          <div style={{fontFamily:"'Georgia', serif", fontWeight:700, fontSize:17, letterSpacing:-.3}}>
+            ⚡ AI Morning Brief
+          </div>
+          <div style={{fontFamily:"Arial, sans-serif", fontSize:11, color:"rgba(255,255,255,.6)", marginTop:2}}>
+            Generated in seconds · Powered by Claude
+          </div>
+        </div>
+        <button onClick={generateBrief} disabled={loading} style={{
+          background: loading ? "#555" : "#c8102e",
+          color:"#fff", border:"none", borderRadius:2, padding:"8px 16px",
+          fontWeight:700, fontSize:12, cursor: loading ? "default" : "pointer", letterSpacing:.5
+        }}>{loading ? "GENERATING…" : generated ? "↺ REFRESH" : "GENERATE BRIEF"}</button>
+      </div>
+      {loading && (
+        <div style={{fontFamily:"Arial, sans-serif", fontSize:13, color:"rgba(255,255,255,.5)", fontStyle:"italic"}}>
+          Scanning top stories and compiling your brief…
+        </div>
+      )}
+      {brief && !loading && (
+        <div style={{
+          fontFamily:"'Georgia', serif", fontSize:14, lineHeight:1.7,
+          color:"rgba(255,255,255,.92)", borderTop:"1px solid rgba(255,255,255,.15)", paddingTop:14
+        }}>
+          {brief.split("\n").filter(Boolean).map((p,i)=>(
+            <p key={i} style={{marginBottom:10}}>{p}</p>
+          ))}
+        </div>
+      )}
+      {!brief && !loading && (
+        <div style={{
+          fontFamily:"Arial, sans-serif", fontSize:13, color:"rgba(255,255,255,.4)",
+          textAlign:"center", padding:"20px 0"
+        }}>Click GENERATE BRIEF for your personalized AI-powered news summary</div>
+      )}
+    </div>
+  );
+}
+
+function StoryModal({ story, onClose }) {
+  const [summary, setSummary] = useState("");
+  const [qa, setQa] = useState("");
+  const [question, setQuestion] = useState("");
+  const [loading, setLoading] = useState(false);
+  const [qaLoading, setQaLoading] = useState(false);
+  const [tab, setTab] = useState("summary");
+  const [sources] = useState([
+    {name:"Associated Press", lean:"Center"},
+    {name:"Reuters", lean:"Center"},
+    {name:"Wall Street Journal", lean:"Center-Right"},
+    {name:"Washington Post", lean:"Center-Left"},
+    {name:"Fox News", lean:"Right"},
+    {name:"MSNBC", lean:"Left"},
+  ]);
+
+  useEffect(()=>{
+    async function load() {
+      setLoading(true);
+      const text = await callClaude([{
+        role:"user",
+        content:`Write a concise 3-paragraph news summary for this story. Be factual and direct like a wire service report.
+
+Headline: ${story.headline}
+Context: ${story.sub}
+
+Give just the summary, no labels.`
+      }]);
+      setSummary(text);
+      setLoading(false);
+    }
+    load();
+  }, [story]);
+
+  async function askQuestion() {
+    if (!question.trim()) return;
+    setQaLoading(true);
+    const text = await callClaude([{
+      role:"user",
+      content:`A reader is asking about this news story:
+
+Headline: ${story.headline}
+Context: ${story.sub}
+
+Reader question: ${question}
+
+Answer in 2-3 sentences, factually and clearly, like a knowledgeable news editor would.`
+    }]);
+    setQa(text);
+    setQaLoading(false);
+  }
+
+  const tabStyle = (t) => ({
+    background: tab===t ? "#c8102e" : "#f0f0f0",
+    color: tab===t ? "#fff" : "#333",
+    border:"none", padding:"7px 16px", cursor:"pointer",
+    fontFamily:"Arial, sans-serif", fontWeight:700, fontSize:11, letterSpacing:.8,
+    borderRadius:1
+  });
+
+  return (
+    <div style={{
+      position:"fixed", inset:0, background:"rgba(0,0,0,.75)", zIndex:1000,
+      display:"flex", alignItems:"flex-start", justifyContent:"center",
+      overflowY:"auto", padding:"40px 20px"
+    }} onClick={e=>e.target===e.currentTarget&&onClose()}>
+      <div style={{
+        background:"#fff", borderRadius:2, width:"100%", maxWidth:760,
+        boxShadow:"0 20px 60px rgba(0,0,0,.4)", overflow:"hidden"
+      }}>
+        {/* Header */}
+        <div style={{background:"#001f5b", padding:"18px 24px", position:"relative"}}>
+          <div style={{display:"flex", gap:8, marginBottom:10}}>
+            {story.breaking && <span style={{background:"#c8102e",color:"#fff",fontSize:10,fontWeight:900,padding:"2px 8px",letterSpacing:1.5}}>BREAKING</span>}
+            {story.live && <span style={{background:"#22c55e",color:"#fff",fontSize:10,fontWeight:900,padding:"2px 8px",letterSpacing:1.5}}>● LIVE</span>}
+            <span style={{color:"rgba(255,255,255,.6)",fontFamily:"Arial,sans-serif",fontSize:11}}>{story.topic} · {story.age}</span>
+          </div>
+          <div style={{fontFamily:"'Georgia',serif",fontWeight:700,fontSize:22,color:"#fff",lineHeight:1.3,paddingRight:40}}>
+            {story.headline}
+          </div>
+          <div style={{fontFamily:"Arial,sans-serif",fontSize:13,color:"rgba(255,255,255,.7)",marginTop:8}}>
+            {story.sub}
+          </div>
+          <button onClick={onClose} style={{
+            position:"absolute",top:16,right:16,background:"rgba(255,255,255,.15)",
+            border:"none",color:"#fff",width:30,height:30,borderRadius:"50%",
+            cursor:"pointer",fontSize:16,display:"flex",alignItems:"center",justifyContent:"center"
+          }}>✕</button>
+        </div>
+
+        {/* Tabs */}
+        <div style={{padding:"14px 24px 0",display:"flex",gap:6,borderBottom:"2px solid #e8e8e8"}}>
+          {["summary","ask","sources"].map(t=>(
+            <button key={t} onClick={()=>setTab(t)} style={tabStyle(t)}>
+              {t==="summary"?"📋 SUMMARY":t==="ask"?"💬 ASK AI":"🗞 SOURCES"}
+            </button>
+          ))}
+          <div style={{marginLeft:"auto",fontFamily:"Arial,sans-serif",fontSize:11,color:"#888",display:"flex",alignItems:"center",gap:4}}>
+            👁 {fmtViewers(story.viewers)} reading now
+          </div>
+        </div>
+
+        <div style={{padding:"20px 24px", minHeight:260}}>
+          {tab==="summary" && (
+            loading
+              ? <div style={{color:"#888",fontStyle:"italic",fontFamily:"Arial,sans-serif",fontSize:13}}>Loading AI summary…</div>
+              : <div style={{fontFamily:"'Georgia',serif",fontSize:15,lineHeight:1.8,color:"#222"}}>
+                  {summary.split("\n").filter(Boolean).map((p,i)=><p key={i} style={{marginBottom:14}}>{p}</p>)}
+                </div>
+          )}
+
+          {tab==="ask" && (
+            <div>
+              <div style={{fontFamily:"Arial,sans-serif",fontSize:13,color:"#555",marginBottom:14}}>
+                Ask anything about this story — context, background, what it means.
+              </div>
+              <div style={{display:"flex",gap:8,marginBottom:16}}>
+                <input
+                  value={question} onChange={e=>setQuestion(e.target.value)}
+                  onKeyDown={e=>e.key==="Enter"&&askQuestion()}
+                  placeholder="e.g. What caused this? Who are the key players? What happens next?"
+                  style={{
+                    flex:1,border:"1px solid #ccc",borderRadius:2,padding:"9px 14px",
+                    fontFamily:"Arial,sans-serif",fontSize:13,outline:"none"
+                  }}
+                />
+                <button onClick={askQuestion} disabled={qaLoading} style={{
+                  background:"#c8102e",color:"#fff",border:"none",borderRadius:2,
+                  padding:"9px 18px",fontWeight:700,fontSize:12,cursor:"pointer"
+                }}>{qaLoading?"…":"ASK"}</button>
+              </div>
+              {qa && (
+                <div style={{
+                  background:"#f7f8ff",border:"1px solid #dde",borderRadius:2,
+                  padding:"14px 16px",fontFamily:"'Georgia',serif",fontSize:14,
+                  lineHeight:1.7,color:"#222"
+                }}>{qa}</div>
+              )}
+            </div>
+          )}
+
+          {tab==="sources" && (
+            <div>
+              <div style={{fontFamily:"Arial,sans-serif",fontSize:12,color:"#888",marginBottom:14}}>
+                This story is being covered across the political spectrum:
+              </div>
+              <div style={{display:"flex",flexDirection:"column",gap:10}}>
+                {sources.map((s,i)=>(
+                  <div key={i} style={{
+                    display:"flex",alignItems:"center",justifyContent:"space-between",
+                    padding:"10px 14px",border:"1px solid #eee",borderRadius:2,
+                    background:"#fafafa"
+                  }}>
+                    <span style={{fontFamily:"'Georgia',serif",fontWeight:700,fontSize:14,color:"#111"}}>{s.name}</span>
+                    <span style={{
+                      fontFamily:"Arial,sans-serif",fontSize:11,fontWeight:700,letterSpacing:.5,
+                      color: s.lean.includes("Right") ? "#c8102e" : s.lean.includes("Left") ? "#1a56c4" : "#555",
+                      background: s.lean.includes("Right") ? "#fff0f0" : s.lean.includes("Left") ? "#f0f4ff" : "#f5f5f5",
+                      padding:"3px 9px",borderRadius:10
+                    }}>{s.lean}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function TrendingBar({ stories }) {
+  const top = [...stories].sort((a,b)=>b.viewers-a.viewers).slice(0,5);
+  return (
+    <div style={{
+      background:"#fff",border:"1px solid #e8e8e8",borderRadius:2,
+      overflow:"hidden",marginBottom:16
+    }}>
+      <div style={{
+        background:"#001f5b",padding:"8px 14px",
+        fontFamily:"Arial,sans-serif",fontWeight:700,fontSize:11,
+        color:"#fff",letterSpacing:1.5
+      }}>🔥 TRENDING NOW</div>
+      {top.map((s,i)=>(
+        <div key={s.id} style={{
+          padding:"9px 14px",borderBottom: i<4 ? "1px solid #f0f0f0" : "none",
+          display:"flex",gap:10,alignItems:"flex-start"
+        }}>
+          <span style={{
+            fontFamily:"'Georgia',serif",fontWeight:900,fontSize:18,
+            color:"#e8e8e8",lineHeight:1,marginTop:1,width:18,flexShrink:0
+          }}>{i+1}</span>
+          <div>
+            <div style={{fontFamily:"'Georgia',serif",fontWeight:700,fontSize:13,color:"#111",lineHeight:1.3}}>
+              {s.headline}
+            </div>
+            <div style={{fontFamily:"Arial,sans-serif",fontSize:10,color:"#c8102e",marginTop:3,fontWeight:600}}>
+              {fmtViewers(s.viewers)} watching
+            </div>
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function TopicFollow({ topics, followed, onToggle }) {
+  return (
+    <div style={{
+      background:"#fff",border:"1px solid #e8e8e8",borderRadius:2,overflow:"hidden"
+    }}>
+      <div style={{
+        background:"#001f5b",padding:"8px 14px",
+        fontFamily:"Arial,sans-serif",fontWeight:700,fontSize:11,
+        color:"#fff",letterSpacing:1.5
+      }}>📌 YOUR TOPICS</div>
+      <div style={{padding:"10px 12px",display:"flex",flexWrap:"wrap",gap:7}}>
+        {topics.map(t=>{
+          const active = followed.includes(t);
+          return (
+            <button key={t} onClick={()=>onToggle(t)} style={{
+              background: active ? "#c8102e" : "#f2f2f2",
+              color: active ? "#fff" : "#333",
+              border:"none",borderRadius:2,padding:"5px 11px",
+              fontFamily:"Arial,sans-serif",fontSize:11,fontWeight:700,
+              cursor:"pointer",letterSpacing:.4,transition:"all .12s"
+            }}>{t}</button>
+          );
+        })}
+      </div>
+      <div style={{padding:"0 12px 10px",fontFamily:"Arial,sans-serif",fontSize:10,color:"#aaa"}}>
+        Tap to follow · Your feed will prioritize these topics
+      </div>
+    </div>
+  );
+}
+
+// ── main app ──────────────────────────────────────────────────────────────────
+export default function App() {
+  const [activeTab, setActiveTab] = useState("ALL");
+  const [stories] = useState(SEED_STORIES);
+  const [openStory, setOpenStory] = useState(null);
+  const [followed, setFollowed] = useState(["Politics","Economy"]);
+  const [searchQuery, setSearchQuery] = useState("");
+
+  function toggleFollow(t) {
+    setFollowed(f => f.includes(t) ? f.filter(x=>x!==t) : [...f,t]);
+  }
+
+  // Sort feed: followed topics first, then by viewers
+  const sortedStories = [...stories].sort((a,b)=>{
+    const aF = followed.includes(a.topic) ? 1 : 0;
+    const bF = followed.includes(b.topic) ? 1 : 0;
+    if (aF !== bF) return bF - aF;
+    return b.viewers - a.viewers;
+  });
+
+  const filtered = searchQuery
+    ? sortedStories.filter(s =>
+        s.headline.toLowerCase().includes(searchQuery.toLowerCase()) ||
+        s.topic.toLowerCase().includes(searchQuery.toLowerCase())
+      )
+    : sortedStories;
+
+  return (
+    <div style={{
+      minHeight:"100vh",background:"#f4f4f4",
+      fontFamily:"Arial, sans-serif"
+    }}>
+      <Ticker items={TICKER_ITEMS}/>
+      <TopNav
+        activeTab={activeTab}
+        setActiveTab={setActiveTab}
+        topics={TOPICS}
+        onSearch={setSearchQuery}
+      />
+
+      <div style={{maxWidth:1200, margin:"0 auto", padding:"20px 16px", display:"grid", gridTemplateColumns:"1fr 300px", gap:20}}>
+        {/* Main feed */}
+        <div>
+          <AIBriefPanel topics={followed.length ? followed : TOPICS.slice(0,3)}/>
+          {searchQuery && (
+            <div style={{fontFamily:"Arial,sans-serif",fontSize:12,color:"#888",marginBottom:12}}>
+              Showing results for "<strong>{searchQuery}</strong>" —{" "}
+              <span style={{color:"#c8102e",cursor:"pointer"}} onClick={()=>setSearchQuery("")}>Clear</span>
+            </div>
+          )}
+          <Feed stories={filtered} activeTab={activeTab} onOpen={setOpenStory}/>
+        </div>
+
+        {/* Sidebar */}
+        <div>
+          <TrendingBar stories={stories}/>
+          <TopicFollow topics={TOPICS} followed={followed} onToggle={toggleFollow}/>
+        </div>
+      </div>
+
+      {openStory && <StoryModal story={openStory} onClose={()=>setOpenStory(null)}/>}
+    </div>
+  );
+}
